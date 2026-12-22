@@ -1,0 +1,260 @@
+{
+  "id": "lendloopOverdue1",
+  "name": "LendLoop · Overdue reminders",
+  "active": false,
+  "nodes": [
+    {
+      "name": "Every day 08:00 UTC",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Sign request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Shared HMAC helpers (inlined into each Code node by n8n/build.mjs).\n// signature = \"sha256=\" + hex(HMAC_SHA256(secret, `${timestamp}.${rawBody}`))\nconst crypto = require('crypto');\nconst SECRET = $env.LENDLOOP_WEBHOOK_SECRET;\nif (!SECRET) throw new Error('LENDLOOP_WEBHOOK_SECRET is not set in the n8n environment');\nconst MAX_SKEW_SECONDS = 300;\n\nfunction signBody(body) {\n  const timestamp = Math.floor(Date.now() / 1000).toString();\n  const signature = 'sha256=' + crypto.createHmac('sha256', SECRET).update(`${timestamp}.${body}`).digest('hex');\n  return { timestamp, signature };\n}\n\nfunction verifyBody(timestamp, signature, body) {\n  if (!timestamp || !signature) return 'missing signature headers';\n  const ts = Number(timestamp);\n  if (!Number.isInteger(ts) || Math.abs(Date.now() / 1000 - ts) > MAX_SKEW_SECONDS) return 'stale or bad timestamp';\n  const expected = Buffer.from('sha256=' + crypto.createHmac('sha256', SECRET).update(`${timestamp}.${body}`).digest('hex'));\n  const given = Buffer.from(String(signature));\n  if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) return 'bad signature';\n  return null;\n}\n\n// Sign the (empty) request body for the overdue-loans endpoint.\nconst body = '{}';\nreturn [{ json: { body, ...signBody(body) } }];\n"
+      }
+    },
+    {
+      "name": "Fetch overdue loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL }}/automation/overdue-loans",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-LendLoop-Timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "X-LendLoop-Signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Verify response, one item per loan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Shared HMAC helpers (inlined into each Code node by n8n/build.mjs).\n// signature = \"sha256=\" + hex(HMAC_SHA256(secret, `${timestamp}.${rawBody}`))\nconst crypto = require('crypto');\nconst SECRET = $env.LENDLOOP_WEBHOOK_SECRET;\nif (!SECRET) throw new Error('LENDLOOP_WEBHOOK_SECRET is not set in the n8n environment');\nconst MAX_SKEW_SECONDS = 300;\n\nfunction signBody(body) {\n  const timestamp = Math.floor(Date.now() / 1000).toString();\n  const signature = 'sha256=' + crypto.createHmac('sha256', SECRET).update(`${timestamp}.${body}`).digest('hex');\n  return { timestamp, signature };\n}\n\nfunction verifyBody(timestamp, signature, body) {\n  if (!timestamp || !signature) return 'missing signature headers';\n  const ts = Number(timestamp);\n  if (!Number.isInteger(ts) || Math.abs(Date.now() / 1000 - ts) > MAX_SKEW_SECONDS) return 'stale or bad timestamp';\n  const expected = Buffer.from('sha256=' + crypto.createHmac('sha256', SECRET).update(`${timestamp}.${body}`).digest('hex'));\n  const given = Buffer.from(String(signature));\n  if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) return 'bad signature';\n  return null;\n}\n\n// Convex signs its response too: verify it, then emit one item per overdue loan.\r\nconst res = $input.first().json;\r\nconst headers = res.headers || {};\r\n// HTTP Request (full response, text format) puts the exact response text in `data`.\r\nconst raw = res.data;\r\nif (typeof raw !== 'string') throw new Error('Expected the raw response text in `data`');\r\nconst problem = verifyBody(headers['x-lendloop-timestamp'], headers['x-lendloop-signature'], raw);\r\nif (problem) throw new Error(`Overdue list rejected: ${problem}`);\r\nconst { loans } = JSON.parse(raw);\r\nreturn loans.map((loan) => ({\r\n  json: {\r\n    loanId: loan.loanId,\r\n    reminderKey: loan.reminderKey,\r\n    to: loan.borrower.email,\r\n    firstName: loan.borrower.firstName,\r\n    subject: `LendLoop: please return ${loan.tool.name}`,\r\n    text: `Hi ${loan.borrower.firstName}, ${loan.tool.name} was due back on ${loan.endDate} (${loan.daysOverdue} day${loan.daysOverdue === 1 ? '' : 's'} ago). Please return it or contact the lender.`,\r\n  },\r\n}));\r\n"
+      }
+    },
+    {
+      "name": "Send reminder (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Mock notification channel: the message is recorded in this execution's data\n// (visible in n8n's Executions list). Swap this node for Email/Slack/Discord;\n// keep `status` so the write-back still reports what happened.\nreturn $input.all().map((item) => {\n  const m = item.json;\n  if (!m.to) {\n    return { json: { ...m, status: 'failed', detail: 'recipient has no email' } };\n  }\n  console.log(`[LendLoop notify] to=${m.to} subject=\"${m.subject}\"`);\n  return { json: { ...m, status: 'sent', detail: 'mock channel' } };\n});\n"
+      }
+    },
+    {
+      "name": "Sign write-back",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Shared HMAC helpers (inlined into each Code node by n8n/build.mjs).\n// signature = \"sha256=\" + hex(HMAC_SHA256(secret, `${timestamp}.${rawBody}`))\nconst crypto = require('crypto');\nconst SECRET = $env.LENDLOOP_WEBHOOK_SECRET;\nif (!SECRET) throw new Error('LENDLOOP_WEBHOOK_SECRET is not set in the n8n environment');\nconst MAX_SKEW_SECONDS = 300;\n\nfunction signBody(body) {\n  const timestamp = Math.floor(Date.now() / 1000).toString();\n  const signature = 'sha256=' + crypto.createHmac('sha256', SECRET).update(`${timestamp}.${body}`).digest('hex');\n  return { timestamp, signature };\n}\n\nfunction verifyBody(timestamp, signature, body) {\n  if (!timestamp || !signature) return 'missing signature headers';\n  const ts = Number(timestamp);\n  if (!Number.isInteger(ts) || Math.abs(Date.now() / 1000 - ts) > MAX_SKEW_SECONDS) return 'stale or bad timestamp';\n  const expected = Buffer.from('sha256=' + crypto.createHmac('sha256', SECRET).update(`${timestamp}.${body}`).digest('hex'));\n  const given = Buffer.from(String(signature));\n  if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) return 'bad signature';\n  return null;\n}\n\n// One signed write-back per reminder. The key (loan + UTC day) makes it idempotent.\nreturn $input.all().map((item) => {\n  const m = item.json;\n  const body = JSON.stringify({\n    key: m.reminderKey,\n    loanId: m.loanId,\n    kind: 'overdue_reminder',\n    status: m.status,\n    detail: m.detail,\n  });\n  return { json: { body, ...signBody(body) } };\n});\n"
+      }
+    },
+    {
+      "name": "Write back to Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL }}/automation/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-LendLoop-Timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "X-LendLoop-Signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Run now (manual)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Every day 08:00 UTC": {
+      "main": [
+        [
+          {
+            "node": "Sign request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign request": {
+      "main": [
+        [
+          {
+            "node": "Fetch overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch overdue loans": {
+      "main": [
+        [
+          {
+            "node": "Verify response, one item per loan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify response, one item per loan": {
+      "main": [
+        [
+          {
+            "node": "Send reminder (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send reminder (mock)": {
+      "main": [
+        [
+          {
+            "node": "Sign write-back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign write-back": {
+      "main": [
+        [
+          {
+            "node": "Write back to Convex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now (manual)": {
+      "main": [
+        [
+          {
+            "node": "Sign request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "errorWorkflow": "lendloopErrors01"
+  },
+  "pinData": {},
+  "tags": []
+}

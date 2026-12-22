@@ -1,0 +1,50 @@
+{
+  "id": "lendloopErrors01",
+  "name": "LendLoop · Error handler",
+  "active": false,
+  "nodes": [
+    {
+      "name": "On workflow error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Alert (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Error workflow: every failed LendLoop run ends up here, so nothing fails silently.\n// Swap the mock alert for Slack/email in production.\nconst e = $input.first().json;\nconst alert = {\n  workflow: e.workflow && e.workflow.name,\n  failedNode: e.execution && e.execution.lastNodeExecuted,\n  error: e.execution && e.execution.error && e.execution.error.message,\n  executionUrl: e.execution && e.execution.url,\n  at: new Date().toISOString(),\n};\nconsole.error('[LendLoop automation failure]', JSON.stringify(alert));\nreturn [{ json: alert }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "On workflow error": {
+      "main": [
+        [
+          {
+            "node": "Alert (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "pinData": {},
+  "tags": []
+}

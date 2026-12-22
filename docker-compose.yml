@@ -1,0 +1,35 @@
+# Local n8n for LendLoop's automations. Secrets come from .env (never committed).
+#   cp .env.n8n.example .env && docker compose up -d
+#   then open http://localhost:5678
+services:
+  n8n:
+    image: n8nio/n8n:3.7.4
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      # Encrypts credentials stored in n8n's database.
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?set N8N_ENCRYPTION_KEY in .env}
+      # Shared HMAC secret, same value as LENDLOOP_WEBHOOK_SECRET in Convex.
+      LENDLOOP_WEBHOOK_SECRET: ${LENDLOOP_WEBHOOK_SECRET:?set LENDLOOP_WEBHOOK_SECRET in .env}
+      # Convex HTTP actions URL (".convex.site"), or the local backend from inside Docker.
+      CONVEX_SITE_URL: ${CONVEX_SITE_URL:-http://host.docker.internal:3211}
+      # The workflows read the two values above via $env; allow that, and allow
+      # the Code nodes to use Node's built-in crypto for HMAC.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
+      GENERIC_TIMEZONE: UTC
+      TZ: UTC
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      # Keep a record of failed executions so they are visible in the UI.
+      EXECUTIONS_DATA_SAVE_ON_ERROR: all
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: all
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+
+volumes:
+  n8n_data:
